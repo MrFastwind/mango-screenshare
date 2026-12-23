@@ -1,7 +1,7 @@
 # Maintainer: MrFastwind
 
 pkgname=mango-screenshare
-pkgver=0.2.5
+pkgver=1.0.0
 pkgrel=1
 pkgdesc="Portal backend for Mango implementing ScreenCast (prebuilt binary)"
 arch=('x86_64')

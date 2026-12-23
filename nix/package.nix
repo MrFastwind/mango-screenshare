@@ -15,7 +15,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "mango-screenshare";
-  version = "0.2.2";
+  version = "1.0.0";
 
   src = lib.fileset.toSource {
     root = ../.;

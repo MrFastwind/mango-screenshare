@@ -1,6 +1,6 @@
 pkgbase = mango-screenshare
 	pkgdesc = Portal backend for Mango implementing ScreenCast (prebuilt binary)
-	pkgver = 0.2.5
+	pkgver = 1.0.0
 	pkgrel = 1
 	url = https://github.com/MrFastwind/mango-screenshare
 	arch = x86_64
@@ -13,7 +13,7 @@ pkgbase = mango-screenshare
 	depends = wayland
 	depends = gtk4
 	depends = libadwaita
-	source = mango-screenshare-v0.2.5-linux-x86_64.tar.gz::https://github.com/MrFastwind/mango-screenshare/releases/download/v0.2.5/mango-screenshare-v0.2.5-linux-x86_64.tar.gz
+	source = mango-screenshare-v1.0.0-linux-x86_64.tar.gz::https://github.com/MrFastwind/mango-screenshare/releases/download/v1.0.0/mango-screenshare-v1.0.0-linux-x86_64.tar.gz
 	sha256sums = 708814e710a9ce460498eaa54588f75f72b49b7ad10485181121258b0101834f
 
 pkgname = mango-screenshare

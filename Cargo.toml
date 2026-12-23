@@ -1,6 +1,6 @@
 [package]
 name = "mango-screenshare"
-version = "0.2.2"
+version = "1.0.0"
 edition = "2021"
 description = "Portal backend implementing ScreenCast for Mango"
 license = "GPL-3.0-or-later"
