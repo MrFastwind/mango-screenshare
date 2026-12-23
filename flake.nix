@@ -1,5 +1,5 @@
 {
-  description = "Portal backend for niri implementing ScreenCast";
+  description = "Portal backend for Mango implementing ScreenCast";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -26,12 +26,12 @@
       nixosModules.default = import ./nix/nixos.nix;
 
       overlays.default = final: _prev: {
-        niri-screenshare = final.callPackage ./nix/package.nix { };
+        mango-screenshare = final.callPackage ./nix/package.nix { };
       };
 
       packages = eachSystem (system: {
-        default = pkgsFor.${system}.niri-screenshare;
-        niri-screenshare = pkgsFor.${system}.niri-screenshare;
+        default = pkgsFor.${system}.mango-screenshare;
+        mango-screenshare = pkgsFor.${system}.mango-screenshare;
       });
 
       devShells = eachSystem (system: {

@@ -1,12 +1,11 @@
 [package]
-name = "niri-screenshare"
+name = "mango-screenshare"
 version = "0.2.2"
 edition = "2021"
-description = "Portal backend implementing ScreenCast for niri"
+description = "Portal backend implementing ScreenCast for Mango"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/pantarune/niri-screenshare"
-homepage = "https://github.com/pantarune/niri-screenshare"
-keywords = ["niri", "portal", "screencast", "pipewire", "wayland"]
+repository = "https://github.com/MrFastwind/mango-screenshare"
+keywords = ["mango", "portal", "screencast", "pipewire", "wayland"]
 categories = ["multimedia::video", "os::linux-apis"]
 
 [features]
@@ -16,7 +15,6 @@ picker = ["dep:gtk4", "dep:libadwaita"]
 [dependencies]
 zbus = { version = "5.18", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "sync", "rt-multi-thread", "process"] }
-futures-util = "0.3"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 anyhow = "1"
@@ -24,6 +22,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 gtk4 = { version = "0.9", optional = true }
 libadwaita = { version = "0.7", optional = true }
+gbm = "0.18"
+libwayshot = { version = "0.10", default-features = false, features = ["screencast"] }
+pipewire = "0.10"
+rustix = { version = "1.1", features = ["fs", "mm"] }
+wayland-client = "0.31"
 
 [profile.release]
 opt-level = "z"

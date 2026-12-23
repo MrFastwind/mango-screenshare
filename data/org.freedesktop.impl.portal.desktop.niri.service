@@ -1,4 +1,0 @@
-[D-BUS Service]
-Name=org.freedesktop.impl.portal.desktop.niri
-Exec=/usr/lib/niri-screenshare
-SystemdService=niri-screenshare.service

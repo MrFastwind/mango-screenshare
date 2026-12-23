@@ -18,9 +18,9 @@ use gtk4::{
 use libadwaita::prelude::*;
 use libadwaita::{ActionRow, HeaderBar, ViewStack, ViewSwitcher, ViewSwitcherPolicy};
 
-use crate::niri_ipc::{NiriOutput, NiriWindow};
+use crate::mango_ipc::{MangoOutput, MangoWindow};
 
-const PICKER_APP_ID: &str = "io.github.niri.screenshare.picker";
+const PICKER_APP_ID: &str = "io.github.mrfastwind.mangoscreenshare.picker";
 
 #[derive(Debug, Clone)]
 pub enum PickerChoice {
@@ -54,8 +54,8 @@ pub struct PickerChild {
 pub type PickerChildSlot = Arc<std::sync::Mutex<PickerChild>>;
 
 pub fn show_picker_cancellable(
-    outputs: &[NiriOutput],
-    windows: &[NiriWindow],
+    outputs: &[MangoOutput],
+    windows: &[MangoWindow],
     child_slot: PickerChildSlot,
 ) -> Option<PickerChoice> {
     let displays: Vec<DisplayItem> = outputs.iter().map(DisplayItem::from).collect();
@@ -159,9 +159,9 @@ pub fn kill_slotted_picker(slot: &PickerChildSlot) {
     }
 }
 
-/// CLI entry for `--picker` / `--debug-picker`. Targets from stdin, else niri IPC.
+/// CLI entry for `--picker` / `--debug-picker`. Targets from stdin, else Mango IPC.
 pub fn run_picker_process() -> Option<PickerChoice> {
-    let (displays, windows) = read_targets_or_query_niri();
+    let (displays, windows) = read_targets_or_query_mango();
     run_gtk_application(displays, windows)
 }
 
@@ -173,7 +173,7 @@ fn picker_bin() -> PathBuf {
             return p;
         }
     }
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("niri-screenshare"))
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mango-screenshare"))
 }
 
 fn write_picker_targets(
@@ -234,16 +234,16 @@ fn unescape_field(s: &str) -> String {
     out
 }
 
-fn read_targets_or_query_niri() -> (Vec<DisplayItem>, Vec<WindowItem>) {
+fn read_targets_or_query_mango() -> (Vec<DisplayItem>, Vec<WindowItem>) {
     if let Some(targets) = read_targets_from_stdin() {
         return targets;
     }
-    let displays = crate::niri_ipc::list_outputs()
+    let displays = crate::mango_ipc::list_outputs()
         .unwrap_or_default()
         .iter()
         .map(DisplayItem::from)
         .collect();
-    let windows = crate::niri_ipc::list_windows()
+    let windows = crate::mango_ipc::list_windows()
         .unwrap_or_default()
         .iter()
         .map(WindowItem::from)
@@ -457,9 +457,8 @@ fn build_and_present(
         );
     }
 
-    // niri floats fixed-size windows at map time, so opening non-resizable makes
-    // the picker come up floating instead of being tiled and moved afterwards.
-    // Resizability is handed back once it is mapped; the floating state sticks.
+    // Open the picker non-resizable so it is not tiled and moved while the user
+    // is choosing a target. Resizability is restored once it has mapped.
     window.set_resizable(false);
     window.connect_map(|window| {
         let window = window.clone();
@@ -578,8 +577,8 @@ fn empty_label(text: &str) -> Label {
     label
 }
 
-impl From<&NiriOutput> for DisplayItem {
-    fn from(o: &NiriOutput) -> Self {
+impl From<&MangoOutput> for DisplayItem {
+    fn from(o: &MangoOutput) -> Self {
         Self {
             name: o.name.clone(),
             width: o.logical.width,
@@ -588,8 +587,8 @@ impl From<&NiriOutput> for DisplayItem {
     }
 }
 
-impl From<&NiriWindow> for WindowItem {
-    fn from(w: &NiriWindow) -> Self {
+impl From<&MangoWindow> for WindowItem {
+    fn from(w: &MangoWindow) -> Self {
         Self {
             id: w.id,
             title: w.title.clone(),

@@ -55,12 +55,12 @@ jobs:
           chmod 600 "$HOME/.ssh/known_hosts"
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
 
-          git clone ssh://aur@aur.archlinux.org/niri-screenshare.git "$RUNNER_TEMP/aur-repo"
+          git clone ssh://aur@aur.archlinux.org/mango-screenshare.git "$RUNNER_TEMP/aur-repo"
           cp contrib/PKGBUILD "$RUNNER_TEMP/aur-repo/PKGBUILD"
           cp contrib/.SRCINFO "$RUNNER_TEMP/aur-repo/.SRCINFO"
           cd "$RUNNER_TEMP/aur-repo"
-          git config user.name "${AUR_USERNAME:-pantarune}"
-          git config user.email '176167047+pantarune@users.noreply.github.com'
+          git config user.name "${AUR_USERNAME:-MrFastwind}"
+          git config user.email 'MrFastwind@users.noreply.github.com'
           git add PKGBUILD .SRCINFO
           if git diff --cached --quiet; then
             echo 'AUR already has this package metadata'

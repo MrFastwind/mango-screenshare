@@ -1,16 +1,19 @@
-pkgbase = niri-screenshare
-	pkgdesc = Portal backend for niri implementing ScreenCast (prebuilt binary)
+pkgbase = mango-screenshare
+	pkgdesc = Portal backend for Mango implementing ScreenCast (prebuilt binary)
 	pkgver = 0.2.5
 	pkgrel = 1
-	url = https://github.com/pantarune/niri-screenshare
+	url = https://github.com/MrFastwind/mango-screenshare
 	arch = x86_64
 	license = GPL3
 	depends = xdg-desktop-portal
-	depends = pipewire
-	depends = niri
+	depends = mangowm
+	depends = libpipewire
+	depends = mesa
+	depends = libdrm
+	depends = wayland
 	depends = gtk4
 	depends = libadwaita
-	source = niri-screenshare-v0.2.5-linux-x86_64.tar.gz::https://github.com/pantarune/niri-screenshare/releases/download/v0.2.5/niri-screenshare-v0.2.5-linux-x86_64.tar.gz
+	source = mango-screenshare-v0.2.5-linux-x86_64.tar.gz::https://github.com/MrFastwind/mango-screenshare/releases/download/v0.2.5/mango-screenshare-v0.2.5-linux-x86_64.tar.gz
 	sha256sums = 708814e710a9ce460498eaa54588f75f72b49b7ad10485181121258b0101834f
 
-pkgname = niri-screenshare
+pkgname = mango-screenshare

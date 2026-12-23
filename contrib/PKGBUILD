@@ -1,44 +1,44 @@
-# Maintainer: pantarune
+# Maintainer: MrFastwind
 
-pkgname=niri-screenshare
+pkgname=mango-screenshare
 pkgver=0.2.5
 pkgrel=1
-pkgdesc="Portal backend for niri implementing ScreenCast (prebuilt binary)"
+pkgdesc="Portal backend for Mango implementing ScreenCast (prebuilt binary)"
 arch=('x86_64')
-url="https://github.com/pantarune/niri-screenshare"
+url="https://github.com/MrFastwind/mango-screenshare"
 license=('GPL3')
-depends=('xdg-desktop-portal' 'pipewire' 'niri' 'gtk4' 'libadwaita')
-source=("niri-screenshare-v${pkgver}-linux-x86_64.tar.gz::https://github.com/pantarune/niri-screenshare/releases/download/v${pkgver}/niri-screenshare-v${pkgver}-linux-x86_64.tar.gz")
+depends=('xdg-desktop-portal' 'mangowm' 'libpipewire' 'mesa' 'libdrm' 'wayland' 'gtk4' 'libadwaita')
+source=("mango-screenshare-v${pkgver}-linux-x86_64.tar.gz::https://github.com/MrFastwind/mango-screenshare/releases/download/v${pkgver}/mango-screenshare-v${pkgver}-linux-x86_64.tar.gz")
 sha256sums=('708814e710a9ce460498eaa54588f75f72b49b7ad10485181121258b0101834f')
 
 package() {
-  install -Dm755 "$srcdir/niri-screenshare" "$pkgdir/usr/lib/niri-screenshare"
+  install -Dm755 "$srcdir/mango-screenshare" "$pkgdir/usr/lib/mango-screenshare"
   install -dm755 "$pkgdir/usr/share/xdg-desktop-portal/portals"
-  cat > "$pkgdir/usr/share/xdg-desktop-portal/portals/niri.portal" <<'EOF_0'
+  cat > "$pkgdir/usr/share/xdg-desktop-portal/portals/mango.portal" <<'EOF_0'
 [portal]
-DBusName=org.freedesktop.impl.portal.desktop.niri
+DBusName=org.freedesktop.impl.portal.desktop.mango
 Interfaces=org.freedesktop.impl.portal.ScreenCast;
-UseIn=niri
+UseIn=mango
 EOF_0
   install -dm755 "$pkgdir/usr/share/dbus-1/services"
-  cat > "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.niri.service" <<'EOF_1'
+  cat > "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.mango.service" <<'EOF_1'
 [D-BUS Service]
-Name=org.freedesktop.impl.portal.desktop.niri
-Exec=/usr/lib/niri-screenshare
-SystemdService=niri-screenshare.service
+Name=org.freedesktop.impl.portal.desktop.mango
+Exec=/usr/lib/mango-screenshare
+SystemdService=mango-screenshare.service
 EOF_1
   install -dm755 "$pkgdir/usr/lib/systemd/user"
-  cat > "$pkgdir/usr/lib/systemd/user/niri-screenshare.service" <<'EOF_2'
+  cat > "$pkgdir/usr/lib/systemd/user/mango-screenshare.service" <<'EOF_2'
 [Unit]
-Description=Portal service (niri backend)
+Description=Portal service (Mango ScreenCast backend)
 PartOf=graphical-session.target
 After=graphical-session.target
 Requisite=graphical-session.target
 
 [Service]
 Type=dbus
-BusName=org.freedesktop.impl.portal.desktop.niri
-ExecStart=/usr/lib/niri-screenshare
+BusName=org.freedesktop.impl.portal.desktop.mango
+ExecStart=/usr/lib/mango-screenshare
 Restart=on-failure
 
 [Install]

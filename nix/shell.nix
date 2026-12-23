@@ -10,11 +10,11 @@
   gtk4,
   libadwaita,
   nixfmt,
-  niri-screenshare,
+  mango-screenshare,
 }:
 
 mkShell {
-  inputsFrom = [ niri-screenshare ];
+  inputsFrom = [ mango-screenshare ];
 
   packages = [
     rustc

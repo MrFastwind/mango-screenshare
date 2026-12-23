@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.mango
+Exec=/usr/lib/mango-screenshare
+SystemdService=mango-screenshare.service

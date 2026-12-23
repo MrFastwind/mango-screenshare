@@ -1,3 +1,4 @@
+mod capture;
 mod dispatch;
 #[cfg(feature = "picker")]
 mod pick;
@@ -12,7 +13,6 @@ pub use pick::{run_picker_process, PickerChoice as DebugPickerChoice};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use request::Request;
 use tokio::sync::{watch, Mutex};
 use zbus::fdo;
@@ -20,10 +20,14 @@ use zbus::interface;
 use zbus::zvariant::{Array, ObjectPath, OwnedValue, Signature, Value};
 use zbus::Connection;
 
-use crate::niri_ipc;
+use crate::mango_ipc;
 
-const MUTTER_SCREENCAST_DEST: &str = "org.gnome.Mutter.ScreenCast";
-const MUTTER_SCREENCAST_PATH: &str = "/org/gnome/Mutter/ScreenCast";
+/// Portal cursor modes: 1 = Hidden, 2 = Embedded, 4 = Metadata.
+/// Mango captures via Wayshot, which supports Hidden and Embedded.
+const PORTAL_CURSOR_HIDDEN: u32 = 1;
+const PORTAL_CURSOR_EMBEDDED: u32 = 2;
+const AVAILABLE_CURSOR_MODES: u32 = PORTAL_CURSOR_HIDDEN | PORTAL_CURSOR_EMBEDDED;
+const AVAILABLE_SOURCE_TYPES: u32 = 1 | 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CaptureState {
@@ -33,8 +37,6 @@ enum CaptureState {
 }
 
 struct ScreenCastInterface {
-    dynamic_cast: bool,
-    auto_select_monitor: bool,
     state: Arc<Mutex<HashMap<String, CaptureSession>>>,
     conn: Connection,
     operations: Mutex<()>,
@@ -45,8 +47,7 @@ struct ScreenCastInterface {
 struct CaptureSession {
     state: CaptureState,
     closed: watch::Sender<bool>,
-    niri_session_path: Option<String>,
-    niri_stream_path: Option<String>,
+    capture: Option<capture::CaptureStream>,
     cursor_mode: u32,
     target: Option<CaptureTarget>,
     node_id: u32,
@@ -125,9 +126,6 @@ pub async fn register(conn: &Connection) -> zbus::Result<()> {
 impl ScreenCastInterface {
     fn new(conn: Connection) -> Self {
         Self {
-            dynamic_cast: std::env::var("NIRI_SCREENSHARE_DYNAMIC_CAST").is_ok_and(|v| v == "1"),
-            auto_select_monitor: std::env::var("NIRI_SCREENSHARE_DYNAMIC_CAST_AUTO_SELECT_MONITOR")
-                .is_ok_and(|v| v == "1"),
             state: Arc::new(Mutex::new(HashMap::new())),
             conn,
             operations: Mutex::new(()),
@@ -151,7 +149,7 @@ impl SessionHandler {
     async fn terminate(&self, compositor_closed: bool) {
         // Removing the state elects a single closer, including when the client
         // and compositor end the session concurrently.
-        let Some(session) = self.state.lock().await.remove(&self.session_id) else {
+        let Some(mut session) = self.state.lock().await.remove(&self.session_id) else {
             return;
         };
         session.closed.send_replace(true);
@@ -167,8 +165,9 @@ impl SessionHandler {
                 }
                 Err(e) => tracing::warn!("invalid session signal path: {e}"),
             }
-        } else if let Some(path) = session.niri_session_path.as_deref() {
-            stop_niri_session(&self.conn, path).await;
+        }
+        if let Some(mut capture) = session.capture.take() {
+            capture.stop();
         }
 
         if let Err(e) = self
@@ -210,16 +209,12 @@ impl ScreenCastInterface {
 
     #[zbus(property)]
     fn available_source_types(&self) -> u32 {
-        if self.dynamic_cast {
-            2
-        } else {
-            3
-        }
+        AVAILABLE_SOURCE_TYPES
     }
 
     #[zbus(property)]
     fn available_cursor_modes(&self) -> u32 {
-        1 | 2 | 4
+        AVAILABLE_CURSOR_MODES
     }
 
     async fn create_session(
@@ -249,10 +244,9 @@ impl ScreenCastInterface {
                 CaptureSession {
                     state: CaptureState::Created,
                     closed: watch::channel(false).0,
-                    niri_session_path: None,
-                    niri_stream_path: None,
+                    capture: None,
                     // XDG ScreenCast defaults cursor_mode to Hidden.
-                    cursor_mode: 0,
+                    cursor_mode: PORTAL_CURSOR_HIDDEN,
                     target: None,
                     node_id: 0,
                 },
@@ -284,7 +278,7 @@ impl ScreenCastInterface {
                 .ok_or_else(|| {
                     fdo::Error::InvalidArgs("no supported source type requested".into())
                 })?;
-            let cursor_niri = portal_cursor_to_niri(options.get("cursor_mode").and_then(value_u32));
+            let cursor_mode = portal_cursor_mode(options.get("cursor_mode").and_then(value_u32));
 
             #[cfg(feature = "picker")]
             let mut session_closed;
@@ -298,15 +292,8 @@ impl ScreenCastInterface {
                         "cannot select sources after Start".into(),
                     ));
                 }
-                session.cursor_mode = cursor_niri;
+                session.cursor_mode = cursor_mode;
                 session.target = None;
-                if self.dynamic_cast {
-                    if requested_types & 2 == 0 {
-                        return Ok((2, HashMap::new()));
-                    }
-                    session.target = Some(CaptureTarget::Dynamic);
-                    return Ok((0, select_sources_results(self.available_source_types())));
-                }
                 #[cfg(feature = "picker")]
                 {
                     session_closed = session.closed.subscribe();
@@ -314,9 +301,9 @@ impl ScreenCastInterface {
             }
 
             #[cfg(feature = "picker")]
-            if std::env::var("NIRI_SCREENSHARE_NO_PICKER").is_err() {
+            if std::env::var("MANGO_SCREENSHARE_NO_PICKER").is_err() {
                 let outputs = if requested_types & 1 != 0 {
-                    match niri_ipc::list_outputs() {
+                    match mango_ipc::list_outputs() {
                         Ok(outputs) => outputs,
                         Err(e) => {
                             tracing::error!("list_outputs failed: {e}");
@@ -327,7 +314,7 @@ impl ScreenCastInterface {
                     Vec::new()
                 };
                 let windows = if requested_types & 2 != 0 {
-                    match niri_ipc::list_windows() {
+                    match mango_ipc::list_windows() {
                         Ok(windows) => windows,
                         Err(e) => {
                             tracing::error!("list_windows failed: {e}");
@@ -344,11 +331,15 @@ impl ScreenCastInterface {
                 }
 
                 tracing::info!(
-                    "picker targets: {} display(s), {} window(s)",
+                    "picker targets: {} monitor(s), {} window(s) (requested types={requested_types})",
                     outputs.len(),
                     windows.len()
                 );
 
+                let window_identifiers: HashMap<u64, String> = windows
+                    .iter()
+                    .map(|window| (window.id, window.foreign_toplevel_id.clone()))
+                    .collect();
                 let session_id = session_handle.to_string();
                 let child_slot = self.picker.begin(&session_id);
                 let slot_for_task = child_slot.clone();
@@ -380,16 +371,24 @@ impl ScreenCastInterface {
 
                 session.target = Some(match choice {
                     Some(pick::PickerChoice::Monitor(name)) => CaptureTarget::Monitor(name),
-                    Some(pick::PickerChoice::Window(id)) => CaptureTarget::Window(id),
+                    Some(pick::PickerChoice::Window(id)) => {
+                        let Some(foreign_toplevel_id) = window_identifiers.get(&id).cloned() else {
+                            tracing::info!("SelectSources: selected window disappeared");
+                            return Ok((1, HashMap::new()));
+                        };
+                        CaptureTarget::Window {
+                            foreign_toplevel_id,
+                        }
+                    }
                     None => {
                         tracing::info!("SelectSources: user cancelled");
                         return Ok((1, HashMap::new()));
                     }
                 });
 
-                tracing::info!(cursor = cursor_niri, target = ?session.target);
+                tracing::info!(cursor = cursor_mode, target = ?session.target);
 
-                return Ok((0, select_sources_results(self.available_source_types())));
+                return Ok((0, select_sources_results()));
             }
 
             // Pickerless builds are intentionally conservative: they can auto-pick
@@ -399,12 +398,12 @@ impl ScreenCastInterface {
                 return Ok((2, HashMap::new()));
             }
 
-            let output_name = niri_ipc::focused_output_name().ok().or_else(|| {
-                niri_ipc::list_outputs()
+            let output_name = mango_ipc::focused_output_name().ok().or_else(|| {
+                mango_ipc::list_outputs()
                     .ok()?
                     .into_iter()
                     .next()
-                    .map(|o| o.name)
+                    .map(|output| output.name)
             });
             let Some(output_name) = output_name else {
                 return Ok((2, HashMap::new()));
@@ -416,9 +415,9 @@ impl ScreenCastInterface {
             })?;
             session.target = Some(CaptureTarget::Monitor(output_name));
 
-            tracing::info!(cursor = cursor_niri, target = ?session.target);
+            tracing::info!(cursor = cursor_mode, target = ?session.target);
 
-            Ok((0, select_sources_results(self.available_source_types())))
+            Ok((0, select_sources_results()))
         }
         .await;
         if request.finish().await {
@@ -440,7 +439,6 @@ impl ScreenCastInterface {
         let _operation = self.operations.lock().await;
         let handler = self.session_handler(session_handle.as_str());
         let result = async {
-            let conn = &self.conn;
             let (target, cursor_mode, mut session_closed) = {
                 let mut sessions = self.state.lock().await;
                 let session = sessions.get_mut(session_handle.as_str()).ok_or_else(|| {
@@ -463,28 +461,11 @@ impl ScreenCastInterface {
 
                 (target, session.cursor_mode, session.closed.subscribe())
             };
-            // A dynamic stream can wait indefinitely for user selection. Other
-            // sessions must remain usable while this one is starting.
             drop(_operation);
 
-            let attempt = start_capture(
-                conn,
-                &target,
-                cursor_mode,
-                self.auto_select_monitor,
-                &request,
-                &mut session_closed,
-            )
-            .await;
-
-            let StartedCapture {
-                session_path: niri_session,
-                stream_path: niri_stream,
-                node_id,
-                size,
-                mut closed,
-            } = match attempt {
-                Ok(Some(value)) => value,
+            let attempt = start_capture(&target, cursor_mode, &request, &mut session_closed).await;
+            let mut capture = match attempt {
+                Ok(Some(capture)) => capture,
                 Ok(None) => {
                     handler.terminate(false).await;
                     return Ok((1, HashMap::new()));
@@ -499,14 +480,16 @@ impl ScreenCastInterface {
                     return Err(fdo::Error::Failed(format!("start: {e}")));
                 }
             };
+            let closed = capture.take_closed();
+            let node_id = capture.node_id();
+            let size = capture.size();
 
             let committed = {
                 let mut sessions = self.state.lock().await;
                 if let Some(session) = sessions.get_mut(session_handle.as_str()) {
                     if session.state == CaptureState::Starting {
                         session.state = CaptureState::Started;
-                        session.niri_session_path = Some(niri_session.clone());
-                        session.niri_stream_path = Some(niri_stream);
+                        session.capture = Some(capture);
                         session.node_id = node_id;
                         true
                     } else {
@@ -518,18 +501,23 @@ impl ScreenCastInterface {
             };
 
             if !committed {
-                stop_niri_session(conn, &niri_session).await;
                 return Err(fdo::Error::Failed("session closed while starting".into()));
             }
 
             let monitor = handler.clone();
-            tokio::spawn(async move {
-                tokio::select! {
-                    biased;
-                    _ = wait_for_session_close(&mut session_closed) => {}
-                    _ = closed.next() => monitor.terminate(true).await,
-                }
-            });
+            if let Some(closed) = closed {
+                tokio::spawn(async move {
+                    tokio::select! {
+                        biased;
+                        _ = wait_for_session_close(&mut session_closed) => {}
+                        result = closed => {
+                            if result.is_ok() {
+                                monitor.terminate(true).await;
+                            }
+                        }
+                    }
+                });
+            }
 
             tracing::info!("node={} size={:?} target={:?}", node_id, size, target);
 
@@ -543,8 +531,9 @@ impl ScreenCastInterface {
                     2u32
                 }),
             );
-            if let Some((width, height)) = size {
-                stream_properties.insert("size".into(), Value::from((width as i32, height as i32)));
+            if size.0 > 0 && size.1 > 0 {
+                stream_properties
+                    .insert("size".into(), Value::from((size.0 as i32, size.1 as i32)));
             }
 
             let stream_value: Value<'_> = (node_id, stream_properties).into();
@@ -578,24 +567,28 @@ fn normalize_source_types(value: Option<u32>) -> Option<u32> {
     (supported != 0).then_some(supported)
 }
 
-// Portal: 1=Hidden, 2=Embedded, 4=Metadata.
-// Mutter/niri: 0=Hidden, 1=Embedded, 2=Metadata.
-fn portal_cursor_to_niri(value: Option<u32>) -> u32 {
+fn portal_cursor_mode(value: Option<u32>) -> u32 {
     match value {
-        Some(2) => 1,
-        Some(4) => 2,
-        // Hidden is the protocol default, including for absent/invalid values.
-        _ => 0,
+        Some(PORTAL_CURSOR_EMBEDDED) => PORTAL_CURSOR_EMBEDDED,
+        Some(4) => {
+            // Metadata cursors are not available through libwayshot; use the
+            // embedded overlay as the closest visible cursor mode.
+            PORTAL_CURSOR_EMBEDDED
+        }
+        _ => PORTAL_CURSOR_HIDDEN,
     }
 }
 
-fn select_sources_results(source_types: u32) -> HashMap<String, OwnedValue> {
+fn select_sources_results() -> HashMap<String, OwnedValue> {
     let mut results = HashMap::new();
     results.insert(
         "available_source_types".into(),
-        OwnedValue::from(source_types),
+        OwnedValue::from(AVAILABLE_SOURCE_TYPES),
     );
-    results.insert("available_cursor_modes".into(), OwnedValue::from(7u32));
+    results.insert(
+        "available_cursor_modes".into(),
+        OwnedValue::from(AVAILABLE_CURSOR_MODES),
+    );
     results
 }
 
@@ -603,282 +596,36 @@ async fn wait_for_session_close(receiver: &mut watch::Receiver<bool>) {
     let _ = receiver.wait_for(|closed| *closed).await;
 }
 
-struct StartedCapture {
-    session_path: String,
-    stream_path: String,
-    node_id: u32,
-    size: Option<(u32, u32)>,
-    closed: zbus::proxy::SignalStream<'static>,
-}
-
 #[derive(Debug, Clone)]
 enum CaptureTarget {
     Monitor(String),
-    #[cfg_attr(not(feature = "picker"), expect(dead_code))]
-    Window(u64),
-    Dynamic,
+    #[cfg_attr(not(feature = "picker"), allow(dead_code))]
+    Window {
+        foreign_toplevel_id: String,
+    },
 }
 
 async fn start_capture(
-    conn: &Connection,
     target: &CaptureTarget,
     cursor_mode: u32,
-    auto_select_monitor: bool,
     request: &Request,
     session_closed: &mut watch::Receiver<bool>,
-) -> anyhow::Result<Option<StartedCapture>> {
-    let niri_session = create_niri_session(conn).await?;
-
-    let attempt = async {
-        // Subscribe before Start: a short-lived window may close before the
-        // PipeWire node arrives, or immediately after it.
-        let proxy = zbus::Proxy::new(
-            conn,
-            MUTTER_SCREENCAST_DEST,
-            niri_session.as_str(),
-            "org.gnome.Mutter.ScreenCast.Session",
-        )
-        .await?;
-        let mut closed = proxy.receive_signal("Closed").await?;
-        let capture = async {
-            let (stream, size) = match target {
-                CaptureTarget::Dynamic => {
-                    let id = dynamic_cast_window(conn).await?;
-                    let stream = record_niri_window(conn, &niri_session, id, cursor_mode).await?;
-                    (stream, None)
-                }
-                CaptureTarget::Window(window_id) => {
-                    let stream =
-                        record_niri_window(conn, &niri_session, *window_id, cursor_mode).await?;
-                    (stream, get_window_size(*window_id))
-                }
-                CaptureTarget::Monitor(output_name) => {
-                    let stream =
-                        record_niri_monitor(conn, &niri_session, output_name, cursor_mode).await?;
-                    (stream, get_output_size(output_name))
-                }
-            };
-
-            let node_id = start_and_get_node_id(
-                conn,
-                &niri_session,
-                &stream,
-                matches!(target, CaptureTarget::Dynamic),
-                auto_select_monitor,
-            )
-            .await?;
-            Ok::<_, anyhow::Error>((stream, node_id, size))
-        };
-        tokio::select! {
-            biased;
-            _ = request.cancelled() => Ok(None),
-            _ = wait_for_session_close(session_closed) => Ok(None),
-            _ = closed.next() => anyhow::bail!("compositor session closed while starting"),
-            result = capture => {
-                let (stream_path, node_id, size) = result?;
-                Ok(Some(StartedCapture {
-                    session_path: niri_session.clone(),
-                    stream_path,
-                    node_id,
-                    size,
-                    closed,
-                }))
-            }
-        }
-    }
-    .await;
-
-    if !matches!(attempt, Ok(Some(_))) {
-        stop_niri_session(conn, &niri_session).await;
-    }
-    attempt
-}
-
-async fn stop_niri_session(conn: &Connection, session_path: &str) {
-    if let Err(e) = conn
-        .call_method(
-            Some(MUTTER_SCREENCAST_DEST),
-            session_path,
-            Some("org.gnome.Mutter.ScreenCast.Session"),
-            "Stop",
-            &(),
-        )
-        .await
-    {
-        tracing::debug!("failed to stop screencast session {session_path}: {e}");
-    }
-}
-
-async fn create_niri_session(conn: &Connection) -> anyhow::Result<String> {
-    let msg = conn
-        .call_method(
-            Some(MUTTER_SCREENCAST_DEST),
-            MUTTER_SCREENCAST_PATH,
-            Some("org.gnome.Mutter.ScreenCast"),
-            "CreateSession",
-            &HashMap::<&str, OwnedValue>::new(),
-        )
-        .await?;
-    let body = msg.body();
-    let path: ObjectPath<'_> = body.deserialize()?;
-    Ok(path.as_str().to_string())
-}
-
-async fn record_niri_monitor(
-    conn: &Connection,
-    session_path: &str,
-    monitor: &str,
-    cursor_mode: u32,
-) -> anyhow::Result<String> {
-    let mut options: HashMap<&str, OwnedValue> = HashMap::new();
-    options.insert("cursor-mode", OwnedValue::from(cursor_mode));
-    let msg = conn
-        .call_method(
-            Some(MUTTER_SCREENCAST_DEST),
-            session_path,
-            Some("org.gnome.Mutter.ScreenCast.Session"),
-            "RecordMonitor",
-            &(monitor, options),
-        )
-        .await?;
-    let body = msg.body();
-    let path: ObjectPath<'_> = body.deserialize()?;
-    Ok(path.as_str().to_string())
-}
-
-async fn record_niri_window(
-    conn: &Connection,
-    session_path: &str,
-    window_id: u64,
-    cursor_mode: u32,
-) -> anyhow::Result<String> {
-    let mut options: HashMap<&str, OwnedValue> = HashMap::new();
-    options.insert("cursor-mode", OwnedValue::from(cursor_mode));
-    options.insert("window-id", OwnedValue::from(window_id));
-    let msg = conn
-        .call_method(
-            Some(MUTTER_SCREENCAST_DEST),
-            session_path,
-            Some("org.gnome.Mutter.ScreenCast.Session"),
-            "RecordWindow",
-            &options,
-        )
-        .await?;
-    let body = msg.body();
-    let path: ObjectPath<'_> = body.deserialize()?;
-    Ok(path.as_str().to_string())
-}
-
-async fn dynamic_cast_window(conn: &Connection) -> anyhow::Result<u64> {
-    let reply = conn
-        .call_method(
-            Some("org.gnome.Shell.Introspect"),
-            "/org/gnome/Shell/Introspect",
-            Some("org.gnome.Shell.Introspect"),
-            "GetWindows",
-            &(),
-        )
-        .await?;
-    let windows: HashMap<u64, HashMap<String, OwnedValue>> = reply.body().deserialize()?;
-    let mut matches = windows.into_iter().filter_map(|(id, props)| {
-        let title = props.get("title").and_then(|v| <&str>::try_from(v).ok());
-        let app_id = props.get("app-id").and_then(|v| <&str>::try_from(v).ok());
-        (title == Some("niri Dynamic Cast Target") && app_id == Some("rs.bxt.niri.desktop"))
-            .then_some(id)
-    });
-    let id = matches
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("Niri Dynamic Cast Target is unavailable"))?;
-    anyhow::ensure!(
-        matches.next().is_none(),
-        "ambiguous Niri Dynamic Cast Target"
-    );
-    Ok(id)
-}
-
-async fn start_and_get_node_id(
-    conn: &Connection,
-    session_path: &str,
-    stream_path: &str,
-    dynamic_cast: bool,
-    auto_select_monitor: bool,
-) -> anyhow::Result<u32> {
-    use futures_util::StreamExt;
-    use tokio::time::timeout;
-    use zbus::proxy::Proxy;
-
-    let proxy = Proxy::new(
-        conn,
-        MUTTER_SCREENCAST_DEST,
-        stream_path,
-        "org.gnome.Mutter.ScreenCast.Stream",
-    )
-    .await?;
-    let mut signal = proxy.receive_signal("PipeWireStreamAdded").await?;
-
-    conn.call_method(
-        Some(MUTTER_SCREENCAST_DEST),
-        session_path,
-        Some("org.gnome.Mutter.ScreenCast.Session"),
-        "Start",
-        &(),
-    )
-    .await?;
-
-    if dynamic_cast && auto_select_monitor {
-        // Start queues the pending cast before returning. Niri runs IPC actions
-        // at idle, after queued compositor events, so selection must follow Start.
-        timeout(
-            std::time::Duration::from_secs(10),
-            niri_ipc::set_dynamic_cast_monitor(),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("timeout selecting the dynamic cast monitor"))??;
-    }
-
-    // Niri does not publish a dynamic stream until the user chooses its first
-    // target. The outer capture select still handles request/session closure.
-    let node = if dynamic_cast && !auto_select_monitor {
-        signal.next().await
-    } else {
-        timeout(std::time::Duration::from_secs(10), signal.next())
-            .await
-            .map_err(|_| anyhow::anyhow!("timeout waiting for PipeWire node"))?
+) -> anyhow::Result<Option<capture::CaptureStream>> {
+    let spec = match target {
+        CaptureTarget::Monitor(name) => capture::CaptureSpec::Monitor(name.clone()),
+        CaptureTarget::Window {
+            foreign_toplevel_id,
+        } => capture::CaptureSpec::Window {
+            foreign_toplevel_id: foreign_toplevel_id.clone(),
+        },
     };
-    match node {
-        Some(msg) => {
-            let (node_id,): (u32,) = msg.body().deserialize()?;
-            Ok(node_id)
-        }
-        None => anyhow::bail!("signal stream ended"),
-    }
-}
-
-fn get_window_size(window_id: u64) -> Option<(u32, u32)> {
-    niri_ipc::list_windows()
-        .ok()?
-        .into_iter()
-        .find_map(|window| {
-            (window.id == window_id)
-                .then(|| positive_size(window.size.width, window.size.height))?
-        })
-}
-
-fn get_output_size(output_name: &str) -> Option<(u32, u32)> {
-    niri_ipc::list_outputs()
-        .ok()?
-        .into_iter()
-        .find_map(|output| {
-            (output.name == output_name)
-                .then(|| positive_size(output.logical.width, output.logical.height))?
-        })
-}
-
-fn positive_size(width: i32, height: i32) -> Option<(u32, u32)> {
-    if width > 0 && height > 0 {
-        Some((width as u32, height as u32))
-    } else {
-        None
+    let overlay_cursor = cursor_mode == PORTAL_CURSOR_EMBEDDED;
+    let mut started = Box::pin(capture::start(spec, overlay_cursor));
+    tokio::select! {
+        biased;
+        _ = request.cancelled() => Ok(None),
+        _ = wait_for_session_close(session_closed) => Ok(None),
+        result = &mut started => result.map(Some),
     }
 }
 
@@ -898,18 +645,18 @@ mod tests {
     }
 
     #[test]
-    fn cursor_defaults_to_hidden() {
-        assert_eq!(portal_cursor_to_niri(None), 0);
-        assert_eq!(portal_cursor_to_niri(Some(1)), 0);
-        assert_eq!(portal_cursor_to_niri(Some(2)), 1);
-        assert_eq!(portal_cursor_to_niri(Some(4)), 2);
-        assert_eq!(portal_cursor_to_niri(Some(99)), 0);
-    }
-
-    #[test]
-    fn invalid_sizes_are_not_exposed_as_wrapped_u32() {
-        assert_eq!(positive_size(1920, 1080), Some((1920, 1080)));
-        assert_eq!(positive_size(0, 1080), None);
-        assert_eq!(positive_size(-1, 1080), None);
+    fn cursor_defaults_to_hidden_and_only_advertises_supported_modes() {
+        assert_eq!(portal_cursor_mode(None), PORTAL_CURSOR_HIDDEN);
+        assert_eq!(
+            portal_cursor_mode(Some(PORTAL_CURSOR_HIDDEN)),
+            PORTAL_CURSOR_HIDDEN
+        );
+        assert_eq!(
+            portal_cursor_mode(Some(PORTAL_CURSOR_EMBEDDED)),
+            PORTAL_CURSOR_EMBEDDED
+        );
+        assert_eq!(portal_cursor_mode(Some(4)), PORTAL_CURSOR_EMBEDDED);
+        assert_eq!(portal_cursor_mode(Some(99)), PORTAL_CURSOR_HIDDEN);
+        assert_eq!(AVAILABLE_CURSOR_MODES, 3);
     }
 }
