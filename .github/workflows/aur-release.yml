@@ -38,6 +38,11 @@ jobs:
           raw="${raw#\"}"
           raw="${raw%\"}"
 
+          if [ -z "$raw" ]; then
+            echo 'AUR_SSH_PRIVATE_KEY is empty; skipping AUR release'
+            exit 0
+          fi
+
           printf '%b' "$raw" | tr -d '\r' > "$key"
           chmod 600 "$key"
           if ! ssh-keygen -y -f "$key" >/dev/null 2>&1; then
